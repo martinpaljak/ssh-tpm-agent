@@ -50,6 +50,7 @@ type Agent struct {
 	keys     []key.SSHTPMKeys
 	hierkeys []*key.HierSSHTPMKey
 	agents   []agent.ExtendedAgent
+	cache    *key.HandleCache
 }
 
 var _ agent.ExtendedAgent = &Agent{}
@@ -94,6 +95,13 @@ func (a *Agent) AddProxyAgent(es agent.ExtendedAgent) error {
 	return nil
 }
 
+// KeepKeysLoaded keeps recently used keys loaded in the TPM between signatures
+func (a *Agent) KeepKeysLoaded() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cache = &key.HandleCache{}
+}
+
 func (a *Agent) Close() error {
 	slog.Debug("called close")
 	// Flush hierarchy keys
@@ -122,7 +130,7 @@ func (a *Agent) signers() ([]ssh.Signer, error) {
 			func(_ *keyfile.TPMKey) ([]byte, *keyring.Key, error) {
 				// Shimming the function to get the correct type
 				return a.pin(k)
-			}),
+			}, a.cache),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to prepare signer: %w", err)

@@ -83,11 +83,12 @@ func TestSigning(t *testing.T) {
 
 	ca := keytest.MkECDSA(t, elliptic.P256())
 	for _, c := range []struct {
-		text    string
-		alg     tpm2.TPMAlgID
-		bits    int
-		f       keytest.KeyFunc
-		wanterr error
+		text       string
+		alg        tpm2.TPMAlgID
+		bits       int
+		f          keytest.KeyFunc
+		keepLoaded bool
+		wanterr    error
 	}{
 		{
 			text: "sign key",
@@ -101,6 +102,13 @@ func TestSigning(t *testing.T) {
 			bits: 256,
 			f:    keytest.MkCertificate(t, &ca),
 		},
+		{
+			text:       "sign key, keep loaded",
+			alg:        tpm2.TPMAlgECC,
+			bits:       256,
+			f:          keytest.MkKey,
+			keepLoaded: true,
+		},
 	} {
 
 		t.Run(c.text, func(t *testing.T) {
@@ -111,6 +119,9 @@ func TestSigning(t *testing.T) {
 
 			ag := keytest.NewTestAgent(t, tpm)
 			defer ag.Stop()
+			if c.keepLoaded {
+				ag.KeepKeysLoaded()
+			}
 
 			if err := ag.AddKey(k); err != nil {
 				t.Fatalf("failed saving key: %v", err)
@@ -124,9 +135,12 @@ func TestSigning(t *testing.T) {
 				sshkey = *k.PublicKey
 			}
 
-			_, err = ag.Sign(sshkey, []byte("test"))
-			if !errors.Is(err, c.wanterr) {
-				t.Fatalf("failed signing: %v", err)
+			// Twice, so that a kept key is used again
+			for range 2 {
+				_, err = ag.Sign(sshkey, []byte("test"))
+				if !errors.Is(err, c.wanterr) {
+					t.Fatalf("failed signing: %v", err)
+				}
 			}
 		})
 	}

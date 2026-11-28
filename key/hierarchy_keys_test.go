@@ -71,6 +71,7 @@ func TestHierKeySigner(t *testing.T) {
 		func() ([]byte, error) { return []byte(nil), nil },
 		func() transport.TPMCloser { return tpm },
 		func(_ *keyfile.TPMKey) ([]byte, *keyring.Key, error) { return []byte(nil), nil, nil },
+		nil,
 	)
 	h := crypto.SHA256.New()
 	h.Write([]byte("message"))

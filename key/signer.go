@@ -24,7 +24,8 @@ type SSHKeySigner struct {
 
 	// auth returns the userauth bytes along with the locked buffer backing
 	// them if present.
-	auth func(*keyfile.TPMKey) ([]byte, *keyring.Key, error)
+	auth  func(*keyfile.TPMKey) ([]byte, *keyring.Key, error)
+	cache *HandleCache
 }
 
 var _ crypto.Signer = &SSHKeySigner{}
@@ -79,26 +80,31 @@ func (t *SSHKeySigner) signKey(k *SSHTPMKey, r io.Reader, digest []byte, opts cr
 		}
 	}()
 
-	return keyfile.NewTPMKeySigner(k.TPMKey, t.ownerauth, t.tpm,
-		func(tk *keyfile.TPMKey) ([]byte, error) {
-			key, box, err := t.auth(tk)
-			if box != nil {
-				boxes = append(boxes, box)
-			}
-			if err != nil {
-				return nil, err
-			}
-			return key, nil
-		},
-	).Sign(r, digest, opts)
+	auth := func(tk *keyfile.TPMKey) ([]byte, error) {
+		key, box, err := t.auth(tk)
+		if box != nil {
+			boxes = append(boxes, box)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
+
+	if t.cache != nil {
+		return t.cache.Sign(t.tpm(), k.TPMKey, t.ownerauth, auth, digest, opts)
+	} else {
+		return keyfile.NewTPMKeySigner(k.TPMKey, t.ownerauth, t.tpm, auth).Sign(r, digest, opts)
+	}
 }
 
-func NewSSHKeySigner(k SSHTPMKeys, keyring *keyring.ThreadKeyring, ownerAuth func() ([]byte, error), tpm func() transport.TPMCloser, auth func(*keyfile.TPMKey) ([]byte, *keyring.Key, error)) *SSHKeySigner {
+func NewSSHKeySigner(k SSHTPMKeys, keyring *keyring.ThreadKeyring, ownerAuth func() ([]byte, error), tpm func() transport.TPMCloser, auth func(*keyfile.TPMKey) ([]byte, *keyring.Key, error), cache *HandleCache) *SSHKeySigner {
 	return &SSHKeySigner{
 		keyring:   keyring,
 		tpm:       tpm,
 		ownerauth: ownerAuth,
 		auth:      auth,
 		key:       k,
+		cache:     cache,
 	}
 }

@@ -52,6 +52,9 @@ Options:
 
     --no-cache             The agent will not cache key passwords.
 
+    --keep-loaded          Keep recently used keys loaded in the TPM to sign
+                           faster.
+
 
     --hierarchy HIERARCHY  Preload the agent with a hierarchy key.
                                 owner, o (default)
@@ -116,7 +119,7 @@ func main() {
 		socketPath, keyDir               string
 		swtpmFlag, printSocketFlag       bool
 		installUserUnits, system, noLoad bool
-		confirmLoaded                    bool
+		confirmLoaded, keepLoaded        bool
 		askOwnerPassword, debugMode      bool
 		noCache                          bool
 		hierarchy                        string
@@ -137,6 +140,7 @@ func main() {
 	flag.BoolVar(&askOwnerPassword, "owner-password", false, "ask for the owner password")
 	flag.BoolVar(&debugMode, "d", false, "debug mode")
 	flag.BoolVar(&noCache, "no-cache", false, "do not cache key passwords")
+	flag.BoolVar(&keepLoaded, "keep-loaded", false, "keep recently used keys loaded in the TPM")
 	flag.StringVar(&hierarchy, "hierarchy", "", "hierarchy for the created key")
 	flag.Parse()
 
@@ -279,6 +283,10 @@ func main() {
 			return nil, nil, fmt.Errorf("failed getting pin for key: %w", err)
 		},
 	)
+
+	if keepLoaded {
+		agent.KeepKeysLoaded()
+	}
 
 	// Signal handling
 	c := make(chan os.Signal, 1)

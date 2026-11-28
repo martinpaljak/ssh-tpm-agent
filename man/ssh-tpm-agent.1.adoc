@@ -49,6 +49,10 @@ Defaults to _~/.ssh_.
 *--no-cache*::
   The agent will not cache key passwords.
 
+*--keep-loaded*::
+  Keep recently used keys loaded in the TPM to sign faster. When a key does not
+  fit, the least recently used key is unloaded.
+
 *--hierarchy* __HIERARCHY__::
   Preload hierarchy keys into the agent.
 +
