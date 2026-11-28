@@ -66,6 +66,25 @@ var cache struct {
 	err error
 }
 
+// OpenTPM opens a new connection to the TPM. With a simulator, it returns the
+// one connection to the simulator, shared so that closing it does nothing.
+func OpenTPM(f bool) (transport.TPMCloser, error) {
+	if f || os.Getenv("SSH_TPM_AGENT_SWTPM") != "" || os.Getenv("_SSH_TPM_AGENT_SIMULATOR") != "" {
+		tpm, err := TPM(f)
+		return Shared(tpm), err
+	}
+	return linuxtpm.Open("/dev/tpmrm0")
+}
+
+// Shared wraps tpm so that closing it does nothing
+func Shared(tpm transport.TPMCloser) transport.TPMCloser {
+	return shared{tpm}
+}
+
+type shared struct{ transport.TPMCloser }
+
+func (shared) Close() error { return nil }
+
 // Smaller wrapper for getting the correct TPM instance
 func TPM(f bool) (transport.TPMCloser, error) {
 	cache.Do(func() {

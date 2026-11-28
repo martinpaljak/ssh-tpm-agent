@@ -49,6 +49,14 @@ Defaults to _~/.ssh_.
 *--no-cache*::
   The agent will not cache key passwords.
 
+*--dangerously-faster-keys*::
+  Keep keys loaded in the TPM once they signed, and load them and sign without
+  HMAC sessions, to sign faster. A signature is then a single TPM2_Sign. Each
+  key is loaded on a TPM connection of its own, so through the kernel resource
+  manager all keys stay loaded and do not slow each other down. Nothing protects
+  the commands and responses on the bus to the TPM, and the key's passphrase (if
+  used) crosses it in clear.
+
 *--hierarchy* __HIERARCHY__::
   Preload hierarchy keys into the agent.
 +

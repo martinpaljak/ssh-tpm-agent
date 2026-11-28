@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	keyfile "github.com/foxboron/go-tpm-keyfiles"
 	"github.com/foxboron/ssh-tpm-agent/internal/keyring"
@@ -26,6 +27,7 @@ type SSHTPMKeys interface {
 	AgentKey() *agent.Key
 	GetTPMKey() *keyfile.TPMKey
 	GetConfirmBeforeUse() bool
+	Unload()
 }
 
 // SSHTPMKey is a wrapper for TPMKey implementing the ssh.PublicKey specific parts
@@ -34,6 +36,13 @@ type SSHTPMKey struct {
 	PublicKey        *ssh.PublicKey
 	Certificate      *ssh.Certificate
 	ConfirmBeforeUse bool
+
+	// LastUsed is when the key was loaded or last signed, while it is kept
+	// loaded in the TPM on a connection of its own. It is zero while the key
+	// is not loaded.
+	LastUsed time.Time
+	tpm      transport.TPMCloser
+	handle   tpm2.AuthHandle
 }
 
 func WrapTPMKey(k *keyfile.TPMKey) (*SSHTPMKey, error) {
@@ -122,6 +131,35 @@ func (k *SSHTPMKey) GetTPMKey() *keyfile.TPMKey {
 
 func (k *SSHTPMKey) GetConfirmBeforeUse() bool {
 	return k.ConfirmBeforeUse
+}
+
+// Load keeps the key loaded in the TPM on a connection of its own, which open
+// opens. It loads the key without an HMAC session, so nothing protects the
+// commands on the bus to the TPM.
+func (k *SSHTPMKey) Load(open func() (transport.TPMCloser, error), ownerauth []byte) error {
+	tpm, err := open()
+	if err != nil {
+		return err
+	}
+	h, parent, err := keyfile.LoadKeyWithoutSession(tpm, k.TPMKey, ownerauth)
+	if parent != nil && keyfile.IsMSO(parent.Handle, keyfile.TPM_HT_TRANSIENT) {
+		keyfile.FlushHandle(tpm, parent)
+	}
+	if err != nil {
+		tpm.Close()
+		return err
+	}
+	k.tpm, k.handle, k.LastUsed = tpm, *h, time.Now()
+	return nil
+}
+
+// Unload unloads the key if it is kept loaded in the TPM
+func (k *SSHTPMKey) Unload() {
+	if k.tpm != nil {
+		keyfile.FlushHandle(k.tpm, k.handle)
+		k.tpm.Close()
+	}
+	k.tpm, k.LastUsed = nil, time.Time{}
 }
 
 func (k *SSHTPMKey) Signer(keyring *keyring.ThreadKeyring, ownerAuth func() ([]byte, error), tpm func() transport.TPMCloser, auth func(*keyfile.TPMKey) ([]byte, *keyring.Key, error)) *SSHKeySigner {

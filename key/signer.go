@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -25,6 +26,10 @@ type SSHKeySigner struct {
 	// auth returns the userauth bytes along with the locked buffer backing
 	// them if present.
 	auth func(*keyfile.TPMKey) ([]byte, *keyring.Key, error)
+
+	// Keep, if set, keeps the key loaded in the TPM between signatures, on a
+	// connection of its own. It loads a key that is not loaded.
+	Keep func(*SSHTPMKey) error
 }
 
 var _ crypto.Signer = &SSHKeySigner{}
@@ -78,6 +83,35 @@ func (t *SSHKeySigner) signKey(k *SSHTPMKey, r io.Reader, digest []byte, opts cr
 			}
 		}
 	}()
+
+	if t.Keep != nil {
+		userauth := []byte("")
+		if k.HasAuth() {
+			p, box, err := t.auth(k.TPMKey)
+			if box != nil {
+				boxes = append(boxes, box)
+			}
+			if err != nil {
+				return nil, err
+			}
+			userauth = p
+		}
+		if k.tpm == nil {
+			if err := t.Keep(k); err != nil {
+				return nil, err
+			}
+		}
+		k.LastUsed = time.Now()
+		h := k.handle
+		h.Auth = tpm2.PasswordAuth(userauth)
+
+		signer := keyfile.NewTPMHandleSignerFromKey(k.tpm, k.TPMKey, h)
+		sig, err := signer.Sign(r, digest, opts)
+		if err != nil {
+			k.Unload()
+		}
+		return sig, err
+	}
 
 	return keyfile.NewTPMKeySigner(k.TPMKey, t.ownerauth, t.tpm,
 		func(tk *keyfile.TPMKey) ([]byte, error) {

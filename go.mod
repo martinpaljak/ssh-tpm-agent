@@ -19,3 +19,5 @@ require (
 	golang.org/x/tools v0.43.0 // indirect
 	kernel.org/pub/linux/libs/security/libcap/psx v1.2.78 // indirect
 )
+
+replace github.com/foxboron/go-tpm-keyfiles => github.com/martinpaljak/go-tpm-keyfiles v0.0.0-20261128155832-e6b73032a767

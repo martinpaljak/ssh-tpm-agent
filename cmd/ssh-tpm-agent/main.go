@@ -52,6 +52,12 @@ Options:
 
     --no-cache             The agent will not cache key passwords.
 
+    --dangerously-faster-keys
+                           Keep keys loaded in the TPM, and load them and sign
+                           without HMAC sessions, to sign faster. Nothing
+                           protects the commands on the bus to the TPM, and the
+                           key's passphrase (if used) crosses it in clear.
+
 
     --hierarchy HIERARCHY  Preload the agent with a hierarchy key.
                                 owner, o (default)
@@ -116,7 +122,7 @@ func main() {
 		socketPath, keyDir               string
 		swtpmFlag, printSocketFlag       bool
 		installUserUnits, system, noLoad bool
-		confirmLoaded                    bool
+		confirmLoaded, fasterKeys        bool
 		askOwnerPassword, debugMode      bool
 		noCache                          bool
 		hierarchy                        string
@@ -137,6 +143,7 @@ func main() {
 	flag.BoolVar(&askOwnerPassword, "owner-password", false, "ask for the owner password")
 	flag.BoolVar(&debugMode, "d", false, "debug mode")
 	flag.BoolVar(&noCache, "no-cache", false, "do not cache key passwords")
+	flag.BoolVar(&fasterKeys, "dangerously-faster-keys", false, "keep keys loaded in the TPM, without HMAC sessions")
 	flag.StringVar(&hierarchy, "hierarchy", "", "hierarchy for the created key")
 	flag.Parse()
 
@@ -298,6 +305,12 @@ func main() {
 		if err := agent.AddHierarchyKeys(hierarchy); err != nil {
 			log.Fatal(err)
 		}
+	}
+
+	if fasterKeys {
+		agent.DangerouslyFasterKeys(func() (transport.TPMCloser, error) {
+			return utils.OpenTPM(swtpmFlag)
+		})
 	}
 
 	agent.Wait()
