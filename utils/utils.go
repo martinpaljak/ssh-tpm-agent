@@ -101,6 +101,7 @@ func installUnits(installPath string, files map[string][]byte) (err error) {
 		t := template.Must(template.New("service").Parse(string(data)))
 		if err = t.Execute(f, &map[string]string{
 			"GoBinary": execPath,
+			"BinDir":   path.Dir(execPath),
 		}); err != nil {
 			return err
 		}

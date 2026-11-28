@@ -9,7 +9,7 @@ After=sshd.target
 Requires=ssh-tpm-agent.socket
 
 [Service]
-ExecStart=/usr/bin/ssh-tpm-agent --key-dir /etc/ssh
+ExecStart={{.BinDir}}/ssh-tpm-agent --key-dir /etc/ssh
 PassEnvironment=SSH_AGENT_PID
 KillMode=process
 Restart=always
