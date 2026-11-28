@@ -156,8 +156,8 @@ func (h *HierSSHTPMKey) FlushHandle(tpm transport.TPMCloser) {
 	}
 }
 
-func (h *HierSSHTPMKey) Signer(keyring *keyring.ThreadKeyring, ownerAuth func() ([]byte, error), tpm func() transport.TPMCloser, auth func(*keyfile.TPMKey) ([]byte, *keyring.Key, error), cache *HandleCache) *SSHKeySigner {
-	return NewSSHKeySigner(h, keyring, ownerAuth, tpm, auth, cache)
+func (h *HierSSHTPMKey) Signer(keyring *keyring.ThreadKeyring, ownerAuth func() ([]byte, error), tpm func() transport.TPMCloser, auth func(*keyfile.TPMKey) ([]byte, *keyring.Key, error)) *SSHKeySigner {
+	return NewSSHKeySigner(h, keyring, ownerAuth, tpm, auth)
 }
 
 func CreateHierarchyKey(tpm transport.TPMCloser, keytype tpm2.TPMAlgID, hier tpm2.TPMHandle, desc string) (*HierSSHTPMKey, error) {

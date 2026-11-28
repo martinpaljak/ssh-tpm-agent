@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"log"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"github.com/foxboron/ssh-tpm-agent/internal/keyring"
 	"github.com/foxboron/ssh-tpm-agent/internal/keytest"
 	"github.com/foxboron/ssh-tpm-agent/key"
+	"github.com/foxboron/ssh-tpm-agent/utils"
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/google/go-tpm/tpm2/transport/simulator"
@@ -87,7 +89,7 @@ func TestSigning(t *testing.T) {
 		alg        tpm2.TPMAlgID
 		bits       int
 		f          keytest.KeyFunc
-		keepLoaded bool
+		fasterKeys bool
 		wanterr    error
 	}{
 		{
@@ -103,11 +105,11 @@ func TestSigning(t *testing.T) {
 			f:    keytest.MkCertificate(t, &ca),
 		},
 		{
-			text:       "sign key, keep loaded",
+			text:       "sign key, dangerously faster keys",
 			alg:        tpm2.TPMAlgECC,
 			bits:       256,
 			f:          keytest.MkKey,
-			keepLoaded: true,
+			fasterKeys: true,
 		},
 	} {
 
@@ -119,8 +121,8 @@ func TestSigning(t *testing.T) {
 
 			ag := keytest.NewTestAgent(t, tpm)
 			defer ag.Stop()
-			if c.keepLoaded {
-				ag.KeepKeysLoaded()
+			if c.fasterKeys {
+				ag.DangerouslyFasterKeys(shared(tpm))
 			}
 
 			if err := ag.AddKey(k); err != nil {
@@ -141,6 +143,96 @@ func TestSigning(t *testing.T) {
 				if !errors.Is(err, c.wanterr) {
 					t.Fatalf("failed signing: %v", err)
 				}
+			}
+		})
+	}
+}
+
+// Counts the Load commands sent to the TPM
+type loadCounter struct {
+	transport.TPMCloser
+	loads int
+}
+
+func (l *loadCounter) Send(cmd []byte) ([]byte, error) {
+	if tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) == tpm2.TPMCCLoad {
+		l.loads++
+	}
+	return l.TPMCloser.Send(cmd)
+}
+
+// shared opens connections that all are tpm, as with a TPM without a resource
+// manager
+func shared(tpm transport.TPMCloser) func() (transport.TPMCloser, error) {
+	return func() (transport.TPMCloser, error) { return utils.Shared(tpm), nil }
+}
+
+// The simulator has no resource manager and holds 3 objects, so 2 keys fit
+// next to the parent of a key being loaded. A load that does not fit fails,
+// and is counted.
+func TestDangerouslyFasterKeys(t *testing.T) {
+	for _, c := range []struct {
+		text      string
+		keys      int
+		signs     []int
+		wantloads int
+	}{
+		{
+			text:      "load once",
+			keys:      1,
+			signs:     []int{0, 0, 0},
+			wantloads: 1,
+		},
+		{
+			text:      "keep several keys",
+			keys:      2,
+			signs:     []int{0, 1, 1, 0},
+			wantloads: 2,
+		},
+		{
+			// 1 is unloaded for 2, and 2 for 1
+			text:      "unload the least recently used key",
+			keys:      3,
+			signs:     []int{0, 1, 0, 2, 0, 1},
+			wantloads: 6,
+		},
+	} {
+		t.Run(c.text, func(t *testing.T) {
+			sim, err := simulator.OpenSimulator()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sim.Close()
+
+			tpm := &loadCounter{TPMCloser: sim}
+			ag := keytest.NewTestAgent(t, tpm)
+			defer ag.Stop()
+			ag.DangerouslyFasterKeys(shared(tpm))
+
+			var keys []*key.SSHTPMKey
+			for range c.keys {
+				k, err := keytest.MkKey(t, sim, tpm2.TPMAlgECC, 256, []byte(""), "")
+				if err != nil {
+					t.Fatalf("failed creating key: %v", err)
+				}
+				if err := ag.AddKey(k); err != nil {
+					t.Fatalf("failed saving key: %v", err)
+				}
+				keys = append(keys, k)
+			}
+
+			for _, i := range c.signs {
+				sig, err := ag.Sign(*keys[i].PublicKey, []byte("test"))
+				if err != nil {
+					t.Fatalf("failed signing: %v", err)
+				}
+				if err := (*keys[i].PublicKey).Verify([]byte("test"), sig); err != nil {
+					t.Fatalf("signature is not from key %d: %v", i, err)
+				}
+			}
+
+			if tpm.loads != c.wantloads {
+				t.Fatalf("sent %d Load commands, want %d", tpm.loads, c.wantloads)
 			}
 		})
 	}

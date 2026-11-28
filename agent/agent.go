@@ -50,7 +50,9 @@ type Agent struct {
 	keys     []key.SSHTPMKeys
 	hierkeys []*key.HierSSHTPMKey
 	agents   []agent.ExtendedAgent
-	cache    *key.HandleCache
+
+	// open, if set, opens a TPM connection for each key that is kept loaded
+	open func() (transport.TPMCloser, error)
 }
 
 var _ agent.ExtendedAgent = &Agent{}
@@ -78,7 +80,11 @@ func (a *Agent) AddTPMKey(addedkey []byte) ([]byte, error) {
 	// delete the key if it already exists in the list
 	// it may have been loaded with no certificate or an old certificate
 	a.keys = slices.DeleteFunc(a.keys, func(kk key.SSHTPMKeys) bool {
-		return bytes.Equal(k.AgentKey().Marshal(), kk.AgentKey().Marshal())
+		found := bytes.Equal(k.AgentKey().Marshal(), kk.AgentKey().Marshal())
+		if found {
+			kk.Unload()
+		}
+		return found
 	})
 
 	a.keys = append(a.keys, k)
@@ -95,11 +101,40 @@ func (a *Agent) AddProxyAgent(es agent.ExtendedAgent) error {
 	return nil
 }
 
-// KeepKeysLoaded keeps recently used keys loaded in the TPM between signatures
-func (a *Agent) KeepKeysLoaded() {
+// DangerouslyFasterKeys keeps keys loaded in the TPM once they signed, each on
+// a TPM connection of its own that open opens, and loads them and signs with
+// them without HMAC sessions. A signature is then a single TPM2_Sign. Through
+// the kernel resource manager, a key on a connection of its own does not slow
+// down signatures with other keys, and all keys stay loaded. Nothing protects
+// the commands and responses on the bus to the TPM.
+func (a *Agent) DangerouslyFasterKeys(open func() (transport.TPMCloser, error)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.cache = &key.HandleCache{}
+	a.open = open
+}
+
+// keep loads k to keep it loaded. When k does not fit, it unloads the least
+// recently used key first. That only happens on a TPM without a resource
+// manager, such as a simulator.
+func (a *Agent) keep(k *key.SSHTPMKey) error {
+	ownerauth, err := a.op()
+	if err != nil {
+		return err
+	}
+	for {
+		err := k.Load(a.open, ownerauth)
+		var lru *key.SSHTPMKey
+		for _, kk := range a.keys {
+			if kk, ok := kk.(*key.SSHTPMKey); ok && !kk.LastUsed.IsZero() && (lru == nil || kk.LastUsed.Before(lru.LastUsed)) {
+				lru = kk
+			}
+		}
+		if err == nil || lru == nil {
+			return err
+		}
+		slog.Debug("key does not fit in the TPM, unloading the least recently used key", slog.Any("err", err))
+		lru.Unload()
+	}
 }
 
 func (a *Agent) Close() error {
@@ -108,11 +143,16 @@ func (a *Agent) Close() error {
 	for _, k := range a.hierkeys {
 		k.FlushHandle(a.tpm())
 	}
+	for _, k := range a.keys {
+		k.Unload()
+	}
 	a.Stop()
 	return nil
 }
 
-func (a *Agent) signers() ([]ssh.Signer, error) {
+// signers returns the signers of all keys. With keep, they keep keys loaded if
+// the agent does, and a.mu must be held while they sign.
+func (a *Agent) signers(keep bool) ([]ssh.Signer, error) {
 	var signers []ssh.Signer
 
 	for _, agent := range a.agents {
@@ -125,13 +165,16 @@ func (a *Agent) signers() ([]ssh.Signer, error) {
 	}
 
 	for _, k := range a.keys {
-		s, err := ssh.NewSignerFromSigner(k.Signer(
+		signer := k.Signer(
 			a.keyring(), a.op, a.tpm,
 			func(_ *keyfile.TPMKey) ([]byte, *keyring.Key, error) {
 				// Shimming the function to get the correct type
 				return a.pin(k)
-			}, a.cache),
-		)
+			})
+		if keep && a.open != nil {
+			signer.Keep = a.keep
+		}
+		s, err := ssh.NewSignerFromSigner(signer)
 		if err != nil {
 			return nil, fmt.Errorf("failed to prepare signer: %w", err)
 		}
@@ -144,7 +187,7 @@ func (a *Agent) Signers() ([]ssh.Signer, error) {
 	slog.Debug("called signers")
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.signers()
+	return a.signers(false)
 }
 
 func (a *Agent) List() ([]*agent.Key, error) {
@@ -179,7 +222,7 @@ func (a *Agent) signWithFlags(key ssh.PublicKey, data []byte, flags agent.Signat
 	slog.Debug("called signwithflags")
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	signers, err := a.signers()
+	signers, err := a.signers(true)
 	if err != nil {
 		return nil, err
 	}
@@ -403,6 +446,7 @@ func (a *Agent) Remove(sshkey ssh.PublicKey) error {
 				slog.String("type", sshkey.Type()),
 			)
 			found = true
+			k.Unload()
 			return true
 		}
 		return false
@@ -445,6 +489,9 @@ func (a *Agent) RemoveAll() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	for _, k := range a.keys {
+		k.Unload()
+	}
 	a.keys = []key.SSHTPMKeys{}
 
 	for _, agent := range a.agents {
